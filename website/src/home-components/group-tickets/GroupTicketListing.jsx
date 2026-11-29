@@ -24,12 +24,19 @@ const fare = (currency, value) =>
 const getRouteName = (ticket) => ticket.groupName?.split(' · ')[0]?.trim()
   || `${ticket.segments[0]?.from || ''}-${ticket.segments[ticket.segments.length - 1]?.to || ''}`
 
+const getRouteKey = (ticket) => (ticket.segments || [])
+  .map((segment) => `${segment.from || ''}->${segment.to || ''}`)
+  .join('|')
+  .trim()
+  .toLowerCase()
+  .replace(/\s+/g, ' ')
+
 const getTicketGroupKey = (ticket) => {
   const airlineId = typeof ticket.airlineId === 'object' ? ticket.airlineId?._id : ticket.airlineId
   const categoryId = typeof ticket.category === 'object' ? ticket.category?._id : ticket.category
   const airlineKey = airlineId || ticket.airline?.trim().toLowerCase() || 'unknown-airline'
   const categoryKey = categoryId || ticket.category?.slug || ticket.category?.name?.trim().toLowerCase() || 'unknown-category'
-  return `${airlineKey}:${categoryKey}:${getRouteName(ticket).toLowerCase()}`
+  return `${airlineKey}:${categoryKey}:${getRouteKey(ticket)}`
 }
 
 const filterControlClass =

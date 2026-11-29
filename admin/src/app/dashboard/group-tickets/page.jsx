@@ -27,6 +27,7 @@ export default function GroupTicketsPage() {
   const [airlines, setAirlines] = useState([]);
   const [categoryFilter, setCategoryFilter] = useState("");
   const [airlineFilter, setAirlineFilter] = useState("");
+  const [sourceFilter, setSourceFilter] = useState("");
   const [loading, setLoading] = useState(true);
   const [listError, setListError] = useState("");
   const [referenceError, setReferenceError] = useState("");
@@ -82,7 +83,10 @@ export default function GroupTicketsPage() {
     const ticketCategoryId = typeof ticket.category === "object" ? ticket.category?._id : ticket.category;
     const ticketAirline = (ticket.airlineId?.name || ticket.airline || "").trim().toLowerCase();
     return (!categoryFilter || ticketCategoryId === categoryFilter)
-      && (!airlineFilter || ticketAirline === airlineFilter);
+      && (!airlineFilter || ticketAirline === airlineFilter)
+      && (!sourceFilter
+        || (sourceFilter === "synced" && Boolean(ticket.sourceIntegration))
+        || (sourceFilter === "admin" && !ticket.sourceIntegration));
   });
 
   const openForm = (ticket = null) => {
@@ -125,7 +129,7 @@ export default function GroupTicketsPage() {
       {referenceError && <p role="alert" className="mb-4 rounded-xl bg-red-50 px-4 py-3 text-sm text-red-600">{referenceError}</p>}
       {!referenceError && !airlines.length && <p className="mb-4 rounded-xl bg-amber-50 px-4 py-3 text-sm text-amber-800">Add an airline in the Airlines tab before creating group tickets for it.</p>}
 
-      <div className="mb-5 grid max-w-3xl gap-4 sm:grid-cols-2">
+      <div className="mb-5 grid max-w-4xl gap-4 sm:grid-cols-3">
         <label className="block text-sm font-medium text-[#003366]">
           Filter by category
           <div className="relative mt-1.5">
@@ -154,6 +158,21 @@ export default function GroupTicketsPage() {
               {[...airlineNames].map(([value, name]) => (
                 <option key={value} value={value}>{name}</option>
               ))}
+            </select>
+          </div>
+        </label>
+
+        <label className="block text-sm font-medium text-[#003366]">
+          Filter by source
+          <div className="relative mt-1.5">
+            <select
+              value={sourceFilter}
+              onChange={(event) => setSourceFilter(event.target.value)}
+              className="dropdown-select w-full appearance-none rounded-xl border border-[#003366]/15 bg-white px-4 py-2.5 pr-12 text-sm outline-none focus:border-[#FF6B35]"
+            >
+              <option value="">All ticket sources</option>
+              <option value="admin">Admin added tickets</option>
+              <option value="synced">Synced website tickets</option>
             </select>
           </div>
         </label>
