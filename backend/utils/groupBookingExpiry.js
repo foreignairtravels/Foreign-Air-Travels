@@ -9,7 +9,7 @@ export const expirePendingGroupBookings = async () => {
     confirmedAt: { $exists: false },
     expiresAt: { $lte: now },
   })
-    .select('_id ticket stockReserved')
+    .select('_id ticket stockReserved stockReservedCount')
     .limit(200)
     .lean();
 
@@ -22,7 +22,7 @@ export const expirePendingGroupBookings = async () => {
         confirmedAt: { $exists: false },
         expiresAt: { $lte: now },
       },
-      { $set: { status: 'cancelled', stockReserved: false, autoCancelledAt: now } },
+      { $set: { status: 'cancelled', stockReserved: false, stockReservedCount: 0, autoCancelledAt: now } },
       { new: true }
     )
       .select('_id ticket user passengers ticketDetails')
@@ -32,7 +32,9 @@ export const expirePendingGroupBookings = async () => {
     if (!expired) continue;
 
     if (booking.stockReserved) {
-      await GroupTicket.findByIdAndUpdate(expired.ticket, { $inc: { stock: 1 } });
+      await GroupTicket.findByIdAndUpdate(expired.ticket, {
+        $inc: { stock: booking.stockReservedCount || 1 },
+      });
     } else {
       const ticket = await GroupTicket.findOne({ _id: expired.ticket, reservedBooking: expired._id });
       if (ticket) {

@@ -72,6 +72,7 @@ export default function GroupTicketBookingModal({ ticket, user, onClose, onBooke
   }, [])
 
   const passengerTotal = counts.adults + counts.children + counts.infants
+  const hasStockLimit = Number.isInteger(ticket.stock)
   const canSubmitBooking = passengerTotal > 0
   const totalPrice = useMemo(() => (
     (counts.adults * Number(ticket.adultFare || 0))
@@ -85,6 +86,7 @@ export default function GroupTicketBookingModal({ ticket, user, onClose, onBooke
     if (key === 'children' && value > counts.children && counts.adults === 0 && counts.infants < 2) return
     if (key === 'infants' && value < counts.infants && counts.adults === 0 && counts.children > 0 && value < 2) return
     if (key === 'adults' && value === 0 && counts.children > 0 && counts.infants < 2) return
+    if (hasStockLimit && passengerTotal - counts[key] + value > ticket.stock) return
 
     const nextCounts = { ...counts, [key]: value }
     const nextPassengers = passengerTypes.flatMap(({ key: countKey, type }) => (
@@ -298,7 +300,7 @@ export default function GroupTicketBookingModal({ ticket, user, onClose, onBooke
                           <span className="text-xs font-medium text-slate-600">{label}</span>
                           <button type="button" aria-label={`Remove one ${label.toLowerCase()}`} disabled={counts[key] <= 0 || (key === 'adults' && (counts[key] <= counts.infants || (counts[key] === 1 && counts.children > 0 && counts.infants < 2))) || (key === 'infants' && counts.adults === 0 && counts.children > 0 && counts[key] <= 2)} onClick={() => resizeCount(key, counts[key] - 1)} className="size-7 cursor-pointer rounded-md bg-slate-100 font-bold text-[#003366] disabled:cursor-not-allowed disabled:opacity-40">−</button>
                           <span className="min-w-4 text-center text-sm font-semibold text-[#153750]">{counts[key]}</span>
-                          <button type="button" aria-label={`Add one ${label.toLowerCase()}`} disabled={(key === 'adults' && counts.adults >= 9) || (key === 'infants' && (counts.adults === 0 || counts.infants >= counts.adults)) || (key === 'children' && counts.adults === 0 && counts.infants < 2)} onClick={() => resizeCount(key, counts[key] + 1)} className="size-7 cursor-pointer rounded-md bg-[#FF6B35]/10 font-bold text-[#d84c19] disabled:cursor-not-allowed disabled:opacity-40">+</button>
+                          <button type="button" aria-label={`Add one ${label.toLowerCase()}`} disabled={(hasStockLimit && passengerTotal >= ticket.stock) || (key === 'adults' && counts.adults >= 9) || (key === 'infants' && (counts.adults === 0 || counts.infants >= counts.adults)) || (key === 'children' && counts.adults === 0 && counts.infants < 2)} onClick={() => resizeCount(key, counts[key] + 1)} className="size-7 cursor-pointer rounded-md bg-[#FF6B35]/10 font-bold text-[#d84c19] disabled:cursor-not-allowed disabled:opacity-40">+</button>
                           {/* <span className="hidden text-[10px] text-slate-500 2xl:inline">{ticket.infantPriceOnCall && key === 'infants' ? 'On call' : formatFare(ticket.currency, ticket[fare])}</span> */}
                         </div>
                       ))}

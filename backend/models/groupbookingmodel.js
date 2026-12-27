@@ -53,6 +53,7 @@ const groupBookingSchema = new mongoose.Schema(
     totalPrice: { type: Number, required: true, min: 0 },
     infantPriceOnCall: { type: Boolean, default: false },
     stockReserved: { type: Boolean, default: false },
+    stockReservedCount: { type: Number, default: 0, min: 0 },
     status: {
       type: String,
       enum: ['pending', 'processing', 'on_hold', 'confirmed', 'cancelled', 'completed'],

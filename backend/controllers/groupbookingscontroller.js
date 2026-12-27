@@ -43,6 +43,7 @@ export const createGroupBooking = async (req, res) => {
   let bookingId;
   let bookingCreated = false;
   let stockReserved = false;
+  let stockReservedCount = 0;
   try {
     await expirePendingGroupBookings();
     const bookingData = req.body.booking ? JSON.parse(req.body.booking) : req.body;
@@ -77,6 +78,7 @@ export const createGroupBooking = async (req, res) => {
     if (counts.adults + counts.children + counts.infants === 0) {
       return res.status(400).json({ success: false, message: 'Add at least one passenger.' });
     }
+    const ticketCount = counts.adults + counts.children + counts.infants;
     if (counts.adults === 0 && counts.children > 0 && counts.infants < 2) {
       return res.status(400).json({ success: false, message: 'A booking with a child and no adults must include at least 2 infants.' });
     }
@@ -103,12 +105,13 @@ export const createGroupBooking = async (req, res) => {
 
     bookingId = new mongoose.Types.ObjectId();
     let reservedTicket = await GroupTicket.findOneAndUpdate(
-      { _id: ticketId, isActive: true, isAvailable: { $ne: false }, stock: { $gt: 0 } },
-      { $inc: { stock: -1 } },
+      { _id: ticketId, isActive: true, isAvailable: { $ne: false }, stock: { $gte: ticketCount } },
+      { $inc: { stock: -ticketCount } },
       { new: true }
     );
     if (reservedTicket) {
       stockReserved = true;
+      stockReservedCount = ticketCount;
     } else {
       reservedTicket = await GroupTicket.findOneAndUpdate(
         { _id: ticketId, isActive: true, isAvailable: { $ne: false }, stock: { $exists: false } },
@@ -152,6 +155,7 @@ export const createGroupBooking = async (req, res) => {
       totalPrice,
       infantPriceOnCall,
       stockReserved,
+      stockReservedCount,
       expiresAt,
     });
     bookingCreated = true;
@@ -170,7 +174,7 @@ export const createGroupBooking = async (req, res) => {
   } catch (error) {
     if (reservedTicketId && bookingId && !bookingCreated) {
       if (stockReserved) {
-        await GroupTicket.findByIdAndUpdate(reservedTicketId, { $inc: { stock: 1 } });
+        await GroupTicket.findByIdAndUpdate(reservedTicketId, { $inc: { stock: stockReservedCount } });
       } else {
         const reservedTicket = await GroupTicket.findOne({
           _id: reservedTicketId,
@@ -272,6 +276,7 @@ export const updateAdminGroupBookingStatus = async (req, res) => {
     const shouldRestoreStock = status === 'cancelled'
       && currentBooking.status !== 'cancelled'
       && currentBooking.stockReserved;
+    const stockToRestore = currentBooking.stockReservedCount || 1;
     const booking = await GroupBooking.findOneAndUpdate(
       {
         _id: id,
@@ -284,7 +289,7 @@ export const updateAdminGroupBookingStatus = async (req, res) => {
       {
         $set: {
           status,
-          ...(status === 'cancelled' ? { stockReserved: false } : {}),
+          ...(status === 'cancelled' ? { stockReserved: false, stockReservedCount: 0 } : {}),
           ...(status === 'confirmed' && !currentBooking.confirmedAt ? { confirmedAt: new Date() } : {}),
         },
       },
@@ -295,7 +300,7 @@ export const updateAdminGroupBookingStatus = async (req, res) => {
       return res.status(409).json({ success: false, message: 'This booking status changed. Refresh and try again.' });
     }
     if (shouldRestoreStock) {
-      await GroupTicket.findByIdAndUpdate(booking.ticket, { $inc: { stock: 1 } });
+      await GroupTicket.findByIdAndUpdate(booking.ticket, { $inc: { stock: stockToRestore } });
     } else if (status === 'cancelled' && currentBooking.status !== 'cancelled') {
       const reservedTicket = await GroupTicket.findOne({
         _id: booking.ticket,
