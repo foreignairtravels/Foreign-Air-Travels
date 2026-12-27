@@ -255,7 +255,7 @@ export default function TicketSyncPage() {
           <h2 className="text-lg font-semibold text-[#003366]">Connect another website</h2>
         </div>
         <p className="mb-5 text-sm leading-6 text-slate-600">
-          Add the source website URL and the email that website gave ticket access to. For login websites like Al Haider, also enter that account&apos;s password once. Matching categories are mapped automatically; the selected category is used as a fallback. Tickets sync every 15 minutes, and bookings made here stay on this website.
+          Add the source website URL and the email that website gave ticket access to. For login websites like Al Haider, also enter that account&apos;s password once. Matching categories are mapped automatically; the selected category is used as a fallback. Tickets sync every 15 minutes. Al Haider bookings also create a source-side reservation using the passenger details, while the local booking stays on this website. Other sources need a supported booking API.
         </p>
         <form onSubmit={saveConnection} className="grid gap-4 sm:grid-cols-2">
           <Field label="Connection name"><input value={connection.name} onChange={(event) => updateConnection("name", event.target.value)} required maxLength={80} className={inputClass} placeholder="Partner website" /></Field>

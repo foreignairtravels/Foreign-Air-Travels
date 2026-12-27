@@ -207,20 +207,32 @@ const withoutWww = (hostname) => hostname.replace(/^www\./, '');
 
 // One HTTPS request to a public source website. Returns { status, data } where data is parsed JSON or null.
 // Only www <-> non-www redirects are followed, so credentials are never sent to another domain.
-const requestSource = async (baseUrl, path, { method = 'GET', headers = {}, query = {}, form } = {}, redirectsLeft = 3) => {
+const requestSource = async (
+  baseUrl,
+  path,
+  { method = 'GET', headers = {}, query = {}, form, jsonBody } = {},
+  redirectsLeft = 3
+) => {
   const { url, addresses } = await normalizeIntegrationBaseUrl(baseUrl);
   url.pathname = path;
   Object.entries(query).forEach(([key, value]) => {
     if (value) url.searchParams.set(key, value);
   });
-  const body = form ? new URLSearchParams(form).toString() : '';
+  const body = jsonBody !== undefined
+    ? JSON.stringify(jsonBody)
+    : form
+      ? new URLSearchParams(form).toString()
+      : '';
   const response = await new Promise((resolve, reject) => {
     const request = httpsRequest(url, {
       method,
       headers: {
         Accept: 'application/json',
         ...headers,
-        ...(body ? { 'Content-Type': 'application/x-www-form-urlencoded', 'Content-Length': Buffer.byteLength(body) } : {}),
+        ...(body ? {
+          'Content-Type': jsonBody !== undefined ? 'application/json' : 'application/x-www-form-urlencoded',
+          'Content-Length': Buffer.byteLength(body),
+        } : {}),
       },
       lookup: (_hostname, options, callback) => {
         if (options?.all) callback(null, addresses);
@@ -267,7 +279,7 @@ const requestSource = async (baseUrl, path, { method = 'GET', headers = {}, quer
     request.end(body || undefined);
   });
   return response.redirectTo
-    ? requestSource(response.redirectTo, path, { method, headers, query, form }, redirectsLeft - 1)
+    ? requestSource(response.redirectTo, path, { method, headers, query, form, jsonBody }, redirectsLeft - 1)
     : response;
 };
 
@@ -294,6 +306,34 @@ export const fetchIntegrationTickets = async (
 const sourceMessage = (status, data) => String(data?.message || `HTTP ${status || 'error'}`).replace(/\.+$/, '').slice(0, 200);
 const sourceNumber = (value) => Number(String(value ?? '').replace(/,/g, '').trim());
 const sourceTime = (value) => String(value || '').trim().replace(/^(\d{1,2}:\d{2}):\d{2}$/, '$1');
+const alHaiderToken = (integration) => {
+  if (integration?.provider !== 'alhaider' || !integration.sourceTokenEncrypted) {
+    throw new Error('The Al Haider connection has no saved login. Edit the connection and enter the account password again.');
+  }
+  try {
+    return decryptIntegrationKey(integration.sourceTokenEncrypted);
+  } catch {
+    throw new Error('The saved Al Haider login cannot be read on this server. Edit the connection and enter the account password again.');
+  }
+};
+const sourceDate = (value) => {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) throw new Error('A passenger has an invalid date of birth or passport expiry.');
+  return date.toISOString().slice(0, 10);
+};
+const sourcePassengerTitle = (passenger) => {
+  if (passenger.type === 'child') return 'CHD';
+  if (passenger.type === 'infant') return 'INF';
+  const titles = { Mr: 'MR', Mrs: 'MRS', Ms: 'MS' };
+  const title = titles[passenger.title];
+  if (!title) throw new Error('An adult passenger has an unsupported title for the Al Haider booking API.');
+  return title;
+};
+const assertAlHaiderSuccess = (status, data, operation) => {
+  if (status < 200 || status >= 300 || data?.success === false || data?.sucess === false || data?.error === true) {
+    throw new Error(`Al Haider ${operation} failed: ${sourceMessage(status, data)}.`);
+  }
+};
 const sourceBaggageText = (value) => {
   if (Array.isArray(value)) return value.map(sourceBaggageText).filter(Boolean).join(', ');
   if (value && typeof value === 'object') {
@@ -309,6 +349,74 @@ const sourceAirlineName = (airline) => String(airline?.airline_name || '')
   .replace(/^\d+\.\s*/, '')
   .replace(/\s+[A-Z]{3}(?:-[A-Z]{3})+$/, '')
   .trim() || String(airline?.short_name || '').trim();
+
+export const createAlHaiderBooking = async (integration, sourceGroupId, {
+  user,
+  contactPhone,
+  passengerCounts,
+  passengers,
+}) => {
+  const groupId = Number(sourceGroupId);
+  if (!/^\d+$/.test(String(sourceGroupId)) || !Number.isSafeInteger(groupId) || groupId <= 0) {
+    throw new Error('The synced Al Haider ticket has an invalid source group ID.');
+  }
+  const token = alHaiderToken(integration);
+  const response = await requestSource(integration.baseUrl, '/api/create/booking', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+    jsonBody: {
+      group_id: groupId,
+      agency_info: {
+        group_id: groupId,
+        agent_name: user.name,
+        agency_name: user.agencyname,
+        email: user.email,
+        mobile: contactPhone,
+        adults: passengerCounts.adults,
+        child: passengerCounts.children,
+        infant: passengerCounts.infants,
+        agent_notes: null,
+      },
+      booking_details: passengers.map((passenger) => ({
+        type: passenger.type.charAt(0).toUpperCase() + passenger.type.slice(1),
+        surname: passenger.lastName,
+        given_name: passenger.firstName,
+        title: sourcePassengerTitle(passenger),
+        passport_no: passenger.passportNumber,
+        dob: sourceDate(passenger.dateOfBirth),
+        doe: sourceDate(passenger.passportExpiry),
+      })),
+    },
+  });
+  assertAlHaiderSuccess(response.status, response.data, 'booking creation');
+  const bookingId = response.data?.booking_id
+    ?? response.data?.data?.booking_id
+    ?? response.data?.data?.id
+    ?? response.data?.id;
+  if (!/^\d+$/.test(String(bookingId ?? ''))
+    || !Number.isSafeInteger(Number(bookingId))
+    || Number(bookingId) <= 0) {
+    throw new Error('Al Haider created a booking but did not return its booking ID.');
+  }
+  return String(bookingId);
+};
+
+export const updateAlHaiderBookingStatus = async (integration, bookingId, status) => {
+  if (!/^\d+$/.test(String(bookingId))
+    || !Number.isSafeInteger(Number(bookingId))
+    || Number(bookingId) <= 0
+    || !['confirmed', 'cancelled'].includes(status)) {
+    throw new Error('Invalid Al Haider booking status request.');
+  }
+  const path = status === 'confirmed'
+    ? `/api/confirm/booking/${bookingId}`
+    : `/api/cancel/booking/${bookingId}`;
+  const response = await requestSource(integration.baseUrl, path, {
+    method: 'PATCH',
+    headers: { Authorization: `Bearer ${alHaiderToken(integration)}` },
+  });
+  assertAlHaiderSuccess(response.status, response.data, `${status} update`);
+};
 
 export const loginAlHaider = async (baseUrl, email, password) => {
   const { status, data } = await requestSource(baseUrl, '/api/login', { method: 'POST', form: { email, password } });

@@ -20,6 +20,12 @@ const groupBookingSchema = new mongoose.Schema(
   {
     user: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true, index: true },
     ticket: { type: mongoose.Schema.Types.ObjectId, ref: 'GroupTicket', required: true, index: true },
+    sourceIntegration: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: 'TicketIntegration',
+      select: false,
+    },
+    sourceBookingId: { type: String, default: '', select: false },
     invoiceLogo: { type: String, default: '' },
     ticketDetails: {
       airline: { type: String, required: true },

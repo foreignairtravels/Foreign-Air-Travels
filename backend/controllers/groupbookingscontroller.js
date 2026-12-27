@@ -1,15 +1,26 @@
 import mongoose from 'mongoose';
 import GroupBooking from '../models/groupbookingmodel.js';
 import GroupTicket from '../models/groupticketmodel.js';
+import { TicketIntegration } from '../models/ticketintegrationmodel.js';
 import { expirePendingGroupBookings } from '../utils/groupBookingExpiry.js';
 import { uploadImageBuffer } from '../utils/cloudinary.js';
 import { sendGroupBookingStatusEmail } from '../utils/groupBookingStatusEmail.js';
+import {
+  createAlHaiderBooking,
+  updateAlHaiderBookingStatus,
+} from '../utils/ticketIntegration.js';
 
 const bookingStatuses = ['pending', 'processing', 'on_hold', 'confirmed', 'cancelled', 'completed'];
 const BOOKING_HOLD_MS = 2 * 60 * 60 * 1000;
 const passengerTypes = ['adult', 'child', 'infant'];
 const passengerCountFields = { adult: 'adults', child: 'children', infant: 'infants' };
 const validDate = (value) => !Number.isNaN(new Date(value).getTime());
+const syncAlHaiderBookingStatus = async (integrationId, bookingId, status) => {
+  const integration = await TicketIntegration.findById(integrationId)
+    .select('provider baseUrl sourceTokenEncrypted');
+  if (!integration) throw new Error('The connected Al Haider integration was not found.');
+  await updateAlHaiderBookingStatus(integration, bookingId, status);
+};
 
 const populateBooking = (query) => query
   .populate('user', 'name email number agencyname')
@@ -44,6 +55,8 @@ export const createGroupBooking = async (req, res) => {
   let bookingCreated = false;
   let stockReserved = false;
   let stockReservedCount = 0;
+  let sourceIntegration;
+  let sourceBookingId = '';
   try {
     await expirePendingGroupBookings();
     const bookingData = req.body.booking ? JSON.parse(req.body.booking) : req.body;
@@ -130,7 +143,27 @@ export const createGroupBooking = async (req, res) => {
     const ticket = await reservedTicket.populate([
       { path: 'category', select: 'name' },
       { path: 'airlineId', select: 'name logo' },
+      { path: 'sourceIntegration', select: 'provider baseUrl isActive sourceTokenEncrypted' },
     ]);
+    if (ticket.sourceIntegration) {
+      if (ticket.sourceIntegration.provider !== 'alhaider') {
+        throw new Error('This connected ticket source does not provide a documented booking API.');
+      }
+      if (!ticket.sourceIntegration.isActive) {
+        throw new Error('The connected ticket source is disabled. Try again after the administrator enables it.');
+      }
+      sourceIntegration = ticket.sourceIntegration;
+      sourceBookingId = await createAlHaiderBooking(
+        sourceIntegration,
+        ticket.sourceTicketId,
+        {
+          user: req.user,
+          contactPhone: String(contactPhone).trim(),
+          passengerCounts: counts,
+          passengers,
+        }
+      );
+    }
 
     const invoiceLogo = invoiceLogoSource === 'profile'
       ? req.user.companyLogo
@@ -147,6 +180,10 @@ export const createGroupBooking = async (req, res) => {
       _id: bookingId,
       user: req.user._id,
       ticket: ticket._id,
+      ...(sourceIntegration ? {
+        sourceIntegration: sourceIntegration._id,
+        sourceBookingId,
+      } : {}),
       invoiceLogo,
       ticketDetails: getTicketSnapshot(ticket),
       passengerCounts: counts,
@@ -172,7 +209,15 @@ export const createGroupBooking = async (req, res) => {
       data: responseBooking,
     });
   } catch (error) {
+    let message = error.message;
     if (reservedTicketId && bookingId && !bookingCreated) {
+      if (sourceBookingId && sourceIntegration) {
+        try {
+          await updateAlHaiderBookingStatus(sourceIntegration, sourceBookingId, 'cancelled');
+        } catch (cancelError) {
+          message = `${message} The Al Haider booking ${sourceBookingId} could not be canceled automatically: ${cancelError.message}`;
+        }
+      }
       if (stockReserved) {
         await GroupTicket.findByIdAndUpdate(reservedTicketId, { $inc: { stock: stockReservedCount } });
       } else {
@@ -189,7 +234,7 @@ export const createGroupBooking = async (req, res) => {
         }
       }
     }
-    res.status(400).json({ success: false, message: error.message });
+    res.status(400).json({ success: false, message });
   }
 };
 
@@ -262,6 +307,7 @@ export const updateAdminGroupBookingStatus = async (req, res) => {
     }
 
     const currentBooking = await GroupBooking.findById(id)
+      .select('+sourceIntegration +sourceBookingId')
       .populate('user', 'name email agencyname');
     if (!currentBooking) return res.status(404).json({ success: false, message: 'Booking not found.' });
     if (currentBooking.status === 'cancelled' && status !== 'cancelled') {
@@ -299,6 +345,43 @@ export const updateAdminGroupBookingStatus = async (req, res) => {
       await expirePendingGroupBookings();
       return res.status(409).json({ success: false, message: 'This booking status changed. Refresh and try again.' });
     }
+    const statusChanged = currentBooking.status !== status;
+    let sourceCancellationWarning = '';
+    if (statusChanged && currentBooking.sourceBookingId && ['confirmed', 'cancelled'].includes(status)) {
+      try {
+        await syncAlHaiderBookingStatus(
+          currentBooking.sourceIntegration,
+          currentBooking.sourceBookingId,
+          status
+        );
+      } catch (sourceError) {
+        if (status === 'cancelled') {
+          sourceCancellationWarning = ` Your local booking was cancelled, but Al Haider could not cancel its reservation. Cancel it manually on Al Haider: ${sourceError.message}`;
+        } else {
+          const rollback = {
+            $set: {
+              status: currentBooking.status,
+              stockReserved: currentBooking.stockReserved,
+              stockReservedCount: currentBooking.stockReservedCount || 0,
+            },
+            ...(currentBooking.confirmedAt ? {} : { $unset: { confirmedAt: 1 } }),
+          };
+          if (currentBooking.confirmedAt) {
+            rollback.$set.confirmedAt = currentBooking.confirmedAt;
+          }
+          const rolledBack = await GroupBooking.updateOne(
+            { _id: booking._id, status: booking.status, confirmedAt: booking.confirmedAt },
+            rollback
+          );
+          return res.status(502).json({
+            success: false,
+            message: rolledBack.modifiedCount
+              ? `Local booking status was not changed because Al Haider could not be updated: ${sourceError.message}`
+              : `Al Haider could not be updated and the local booking status changed concurrently. Check both booking records: ${sourceError.message}`,
+          });
+        }
+      }
+    }
     if (shouldRestoreStock) {
       await GroupTicket.findByIdAndUpdate(booking.ticket, { $inc: { stock: stockToRestore } });
     } else if (status === 'cancelled' && currentBooking.status !== 'cancelled') {
@@ -314,15 +397,14 @@ export const updateAdminGroupBookingStatus = async (req, res) => {
         await reservedTicket.save();
       }
     }
-    const statusChanged = currentBooking.status !== status;
     const emailSent = statusChanged && ['confirmed', 'cancelled'].includes(status)
       ? await sendGroupBookingStatusEmail(currentBooking, status)
       : undefined;
     res.json({
       success: true,
       message: emailSent === false
-        ? 'Booking status updated, but the customer email could not be sent.'
-        : 'Booking status updated.',
+        ? `Booking status updated, but the customer email could not be sent.${sourceCancellationWarning}`
+        : `Booking status updated.${sourceCancellationWarning}`,
       ...(emailSent === undefined ? {} : { emailSent }),
       data: booking,
     });
@@ -333,8 +415,8 @@ export const updateAdminGroupBookingStatus = async (req, res) => {
 
 export const expireGroupBookings = async (req, res) => {
   try {
-    const expiredCount = await expirePendingGroupBookings();
-    res.json({ success: true, expiredCount });
+    const result = await expirePendingGroupBookings();
+    res.json({ success: true, ...result });
   } catch (error) {
     res.status(500).json({ success: false, message: error.message });
   }
